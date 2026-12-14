@@ -1,0 +1,24 @@
+name: Build IPA
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - name: Build unsigned app
+        run: |
+          xcodebuild -project JackPohto.xcodeproj -target JackPohto -configuration Release -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO SYMROOT="$PWD/build" build
+      - name: Package IPA
+        run: |
+          mkdir Payload
+          cp -R build/Release-iphoneos/JackPohto.app Payload/
+          zip -r JackPohto.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JackPohto-ipa
+          path: JackPohto.ipa

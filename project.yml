@@ -1,0 +1,27 @@
+name: JackPohto
+options:
+  bundleIdPrefix: com.jack
+  deploymentTarget:
+    iOS: "16.0"
+  developmentLanguage: zh-Hans
+targets:
+  JackPohto:
+    type: application
+    platform: iOS
+    sources:
+      - App.swift
+      - Editor.swift
+      - ContentView.swift
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Jack Pohto
+        CFBundleDevelopmentRegion: zh-Hans
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSPhotoLibraryAddUsageDescription: 用于把修好的图片保存到相册
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.jack.pohto
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
