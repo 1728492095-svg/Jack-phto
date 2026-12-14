@@ -1,0 +1,44 @@
+name: Build IPA
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - name: Download AI model (LaMa, Apache-2.0)
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q huggingface_hub
+          /tmp/venv/bin/hf download mlboydaisuke/coreml-zoo --include "lama/*" --local-dir ./hf
+          mkdir -p Model unpacked
+          unzip -q hf/lama/*.zip -d unpacked
+          mv "$(find unpacked -name '*.mlpackage' -type d | head -1)" Model/LaMa.mlpackage
+          echo "::notice::model $(shasum -a 256 hf/lama/*.zip | cut -c1-16) $(du -sh Model/LaMa.mlpackage | cut -f1)"
+      - name: Test engine and AI erase
+        run: |
+          set -o pipefail
+          swiftc -O Engine.swift Inpaint.swift Tests/main.swift -o enginetest 2>&1 | tee log.txt \
+            && ./enginetest Model/LaMa.mlpackage 2>&1 | tee -a log.txt \
+            || { echo "::error::$(grep -E 'error|FAIL|PASS|center|Fatal' log.txt | head -30 | awk '{printf "%s%%0A", $0}')"; exit 1; }
+          echo "::notice::$(grep -E 'PASS|center' log.txt | awk '{printf "%s%%0A", $0}')"
+      - run: xcodegen generate
+      - name: Build unsigned app
+        run: |
+          set -o pipefail
+          xcodebuild -project JackPohto.xcodeproj -target JackPohto -configuration Release -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO SYMROOT="$PWD/build" build 2>&1 | tee xcode.txt \
+            || { echo "::error::$(grep -E 'error:' xcode.txt | sort -u | head -25 | awk '{printf "%s%%0A", $0}')"; exit 1; }
+      - name: Package IPA
+        run: |
+          mkdir Payload
+          cp -R build/Release-iphoneos/JackPohto.app Payload/
+          test -d Payload/JackPohto.app/LaMa.mlmodelc
+          zip -qr JackPohto.ipa Payload
+          echo "::notice::ipa $(du -h JackPohto.ipa | cut -f1)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JackPohto-ipa
+          path: JackPohto.ipa
