@@ -34,7 +34,7 @@ struct Bitmap {
 
     // 双线性取样
     @inline(__always)
-    func sample(_ x: Double, _ y: Double) -> (UInt8, UInt8, UInt8) {
+    func sample(_ x: Double, _ y: Double) -> (UInt8, UInt8, UInt8, UInt8) {
         let cx = min(max(x, 0), Double(width - 1)), cy = min(max(y, 0), Double(height - 1))
         let x0 = Int(cx), y0 = Int(cy)
         let x1 = min(x0 + 1, width - 1), y1 = min(y0 + 1, height - 1)
@@ -46,7 +46,26 @@ struct Bitmap {
             let bottom = Double(pixels[c + k]) * (1 - fx) + Double(pixels[d + k]) * fx
             return UInt8(top * (1 - fy) + bottom * fy + 0.5)
         }
-        return (mix(0), mix(1), mix(2))
+        return (mix(0), mix(1), mix(2), mix(3))
+    }
+
+    init(width: Int, height: Int) {
+        self.width = width
+        self.height = height
+        pixels = [UInt8](repeating: 0, count: width * height * 4)
+    }
+
+    // 整体平移，给仿制图章用：结果的 (x, y) 取自原图的 (x+dx, y+dy)
+    func shifted(_ dx: Int, _ dy: Int) -> Bitmap {
+        var out = self
+        for y in 0..<height {
+            let sy = min(max(y + dy, 0), height - 1)
+            for x in 0..<width {
+                let sx = min(max(x + dx, 0), width - 1)
+                for c in 0..<4 { out.pixels[(y * width + x) * 4 + c] = pixels[(sy * width + sx) * 4 + c] }
+            }
+        }
+        return out
     }
 
     func bounds(_ center: CGPoint, _ radius: Double) -> (xs: Range<Int>, ys: Range<Int>) {
@@ -101,7 +120,7 @@ enum Warp {
                     for w in warps.reversed() { p = w.source(p.0, p.1) }
                     let v = image.sample(p.0, p.1)
                     let i = (y * image.width + x) * 4
-                    out.pixels[i] = v.0; out.pixels[i + 1] = v.1; out.pixels[i + 2] = v.2
+                    out.pixels[i] = v.0; out.pixels[i + 1] = v.1; out.pixels[i + 2] = v.2; out.pixels[i + 3] = v.3
                 }
             }
         }
@@ -164,7 +183,7 @@ struct LiquifyStroke {
                 let o = offset(Double(x), Double(y))
                 let v = start.sample(Double(x) + o.0, Double(y) + o.1)
                 let i = (y * start.width + x) * 4
-                result.pixels[i] = v.0; result.pixels[i + 1] = v.1; result.pixels[i + 2] = v.2
+                result.pixels[i] = v.0; result.pixels[i + 1] = v.1; result.pixels[i + 2] = v.2; result.pixels[i + 3] = v.3
             }
         }
     }
@@ -177,6 +196,7 @@ struct PaintStroke {
     var result: Bitmap
     let strength: Float
     let keepEdges: Bool        // 磨皮时保留五官边缘
+    var limit: Mask?           // 有选区时只能画在选区里
     private var coverage: [Float]
 
     init(start: Bitmap, target: Bitmap, strength: Float, keepEdges: Bool) {
@@ -193,12 +213,13 @@ struct PaintStroke {
         coverage[index] = amount
         let i = index * 4
         var k = amount
+        if let limit { k *= Float(limit.data[index]) / 255 }
         if keepEdges {
             var diff: Float = 0
             for c in 0..<3 { diff += abs(Float(target.pixels[i + c]) - Float(start.pixels[i + c])) }
             k *= max(0, 1 - diff / 120)
         }
-        for c in 0..<3 {
+        for c in 0..<4 {
             let a = Float(start.pixels[i + c]), b = Float(target.pixels[i + c])
             result.pixels[i + c] = UInt8(a + (b - a) * k + 0.5)
         }

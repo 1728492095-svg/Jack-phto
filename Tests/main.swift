@@ -48,3 +48,31 @@ let c = pixel(result, 400, 450)
 print("center after erase: \(c)")
 check(c.0 < 160 && c.1 > 100, "AI erase removes the red square")
 check(pixel(result, 50, 50) == pixel(image, 50, 50), "AI erase leaves far pixels")
+
+// 选区
+let red = Mask.wand(image, at: CGPoint(x: 400, y: 450), tolerance: 30)
+check(red.bounds() == CGRect(x: 350, y: 400, width: 100, height: 100), "wand selects the square")
+check(red.inverted().data[450 * 800 + 400] == 0, "invert")
+let box = Mask.path(CGPath(rect: CGRect(x: 0, y: 0, width: 50, height: 20), transform: nil), width: 800, height: 600)
+check(box.bounds() == CGRect(x: 0, y: 0, width: 50, height: 20), "rect selection is top-down")
+check(red.combined(with: box, .add).bounds() == CGRect(x: 0, y: 0, width: 450, height: 500), "add to selection")
+check(red.combined(with: red, .subtract).bounds() == nil, "subtract from selection")
+check(red.feathered(5).data[450 * 800 + 400] == 255, "feather keeps the middle")
+let cut = red.cut(image)
+check(cut.pixels[3] == 0 && pixel(cut, 400, 450).0 > 200, "cut out keeps only the selection")
+let erased = try inpainter.run(image, selection: red)
+check(pixel(erased, 400, 450).0 < 160, "AI erase with a selection")
+
+// 图层
+let patch = red.cut(image).cgImage().cropping(to: CGRect(x: 350, y: 400, width: 100, height: 100))!
+var layer = Layer(name: "t", image: patch, center: CGPoint(x: 100, y: 50))
+let flat = Bitmap(Layer.flatten(image.cgImage(), [layer]))
+check(pixel(flat, 100, 50).0 > 200 && pixel(flat, 100, 550).0 < 150, "layer lands where placed")
+layer.visible = false
+check(pixel(Bitmap(Layer.flatten(image.cgImage(), [layer])), 100, 50) == pixel(image, 100, 50), "hidden layer")
+layer.visible = true
+layer.blend = .multiply
+check(pixel(Bitmap(Layer.flatten(image.cgImage(), [layer])), 100, 50).1 < 10, "multiply blend")
+layer.scale = 2
+check(abs(layer.local(CGPoint(x: 100, y: 50)).x - 50) < 0.1, "layer local coordinates")
+check(pixel(image.shifted(300, 400), 100, 50).0 > 200, "clone offset")

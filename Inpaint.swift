@@ -80,9 +80,21 @@ final class Inpainter {
     }
 
     func run(_ image: Bitmap, strokes: [MaskStroke]) throws -> Bitmap {
+        guard let rect = Self.cropRect(strokes, width: image.width, height: image.height) else { return image }
+        return try run(image, rect: rect, mask: Self.maskImage(strokes, rect: rect))
+    }
+
+    func run(_ image: Bitmap, selection: Mask) throws -> Bitmap {
+        let grown = selection.feathered(6).map { $0 > 8 ? 255 : 0 }     // 向外扩一点，去掉残边
+        guard let box = grown.bounds() else { return image }
+        let strokes = [MaskStroke(points: [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.maxY)], radius: 0)]
         guard let rect = Self.cropRect(strokes, width: image.width, height: image.height),
-              let crop = image.cgImage().cropping(to: rect) else { return image }
-        let mask = Self.maskImage(strokes, rect: rect)
+              let mask = grown.cgImage().cropping(to: rect) else { return image }
+        return try run(image, rect: rect, mask: mask)
+    }
+
+    private func run(_ image: Bitmap, rect: CGRect, mask: CGImage) throws -> Bitmap {
+        guard let crop = image.cgImage().cropping(to: rect) else { return image }
         let input = try MLDictionaryFeatureProvider(dictionary: [
             imageName: MLFeatureValue(cgImage: crop, constraint: imageConstraint, options: nil),
             maskName: MLFeatureValue(cgImage: mask, constraint: maskConstraint, options: nil)

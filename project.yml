@@ -15,6 +15,10 @@ targets:
       - Face.swift
       - Editor.swift
       - Canvas.swift
+      - Selection.swift
+      - Layers.swift
+      - Templates.swift
+      - Panels.swift
       - ContentView.swift
       - Assets.xcassets
       - path: Model/LaMa.mlpackage
@@ -22,8 +26,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: Jack Pohto
-        CFBundleShortVersionString: "2.0"
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "3.0"
+        CFBundleVersion: "3"
         CFBundleDevelopmentRegion: zh-Hans
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]

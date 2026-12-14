@@ -20,7 +20,7 @@ jobs:
       - name: Test engine and AI erase
         run: |
           set -o pipefail
-          swiftc -O Engine.swift Inpaint.swift Tests/main.swift -o enginetest 2>&1 | tee log.txt \
+          swiftc -O Engine.swift Inpaint.swift Selection.swift Layers.swift Tests/main.swift -o enginetest 2>&1 | tee log.txt \
             && ./enginetest Model/LaMa.mlpackage 2>&1 | tee -a log.txt \
             || { echo "::error::$(grep -E 'error|FAIL|PASS|center|Fatal' log.txt | head -30 | awk '{printf "%s%%0A", $0}')"; exit 1; }
           echo "::notice::$(grep -E 'PASS|center' log.txt | awk '{printf "%s%%0A", $0}')"

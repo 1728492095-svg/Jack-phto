@@ -2,8 +2,8 @@ import SwiftUI
 import PhotosUI
 
 enum Tab: String, CaseIterable {
-    case erase = "AI消除", face = "面部", brush = "修饰", adjust = "调节"
-    case effects = "效果", crop = "裁剪", text = "文字"
+    case layers = "图层", select = "选区", template = "模板", erase = "AI消除", face = "面部"
+    case brush = "修饰", adjust = "调节", effects = "效果", crop = "裁剪", add = "文字贴纸"
 }
 
 struct Parameter {
@@ -17,9 +17,18 @@ let adjustments = [
     Parameter(name: "亮度", key: \.brightness, range: -0.5...0.5),
     Parameter(name: "对比度", key: \.contrast, range: 0.5...1.8),
     Parameter(name: "饱和度", key: \.saturation, range: 0...2),
+    Parameter(name: "自然饱和", key: \.vibrance, range: -1...1),
+    Parameter(name: "色相", key: \.hue, range: -1...1),
     Parameter(name: "色温", key: \.warmth, range: -1...1),
+    Parameter(name: "色调", key: \.tint, range: -1...1),
     Parameter(name: "高光", key: \.highlights, range: 0.3...1),
     Parameter(name: "阴影", key: \.shadows, range: -1...1),
+    Parameter(name: "曲线黑场", key: \.curveBlack, range: -0.2...0.3),
+    Parameter(name: "曲线暗部", key: \.curveDark, range: -0.2...0.2),
+    Parameter(name: "曲线中间", key: \.curveMid, range: -0.25...0.25),
+    Parameter(name: "曲线亮部", key: \.curveLight, range: -0.2...0.2),
+    Parameter(name: "曲线白场", key: \.curveWhite, range: -0.3...0.2),
+    Parameter(name: "清晰度", key: \.clarity, range: 0...1.5),
     Parameter(name: "锐化", key: \.sharpness, range: 0...2),
     Parameter(name: "暗角", key: \.vignette, range: 0...2)
 ]
@@ -34,20 +43,31 @@ let faceAdjustments = [
 ]
 
 struct ContentView: View {
-    @StateObject private var editor = Editor()
+    @StateObject var editor = Editor()
     @State private var item: PhotosPickerItem?
-    @State private var tab = Tab.erase
-    @State private var brush = Brush.liquify
-    @State private var brushSize = 28.0          // 屏幕上的半径，放大图片后就更精细
-    @State private var strength = 0.6
-    @State private var color = Color.red
-    @State private var selected = 0
+    @State var layerItem: PhotosPickerItem?
+    @State var collageItems: [PhotosPickerItem] = []
+    @State var tab = Tab.layers
+    @State var brush = Brush.liquify
+    @State var brushSize = 28.0          // 屏幕上的半径，放大图片后就更精细
+    @State var strength = 0.6
+    @State var color = Color.red
+    @State var selected = 0
+    @State var tool = SelectTool.lasso
+    @State var combine = Combine.replace
+    @State var tolerance = 32.0
+    @State var layerEraser = false
+    @State var newText = ""
+    @State var search = ""
     @State private var swipeStart = 0.0
-    @State private var erasing = false
-    @State private var search = ""
+    @State private var stroking = false
+    @State private var points: [CGPoint] = []
+    @State private var radius = 0.0
+    @State private var dragStart = CGPoint.zero
+    @State private var layerStart = CGPoint.zero
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             HStack {
                 PhotosPicker("打开", selection: $item, matching: .images)
                 Spacer()
@@ -67,9 +87,9 @@ struct ContentView: View {
                     Spacer()
                     Button("全部还原") { editor.reset() }
                 }.padding(.horizontal)
-                panel.frame(height: 170).padding(.horizontal)
+                panel.frame(height: 200).padding(.horizontal)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 24) {
+                    HStack(spacing: 22) {
                         ForEach(Tab.allCases, id: \.self) { t in
                             Button(t.rawValue) {
                                 tab = t
@@ -90,7 +110,32 @@ struct ContentView: View {
         .onChange(of: item) { new in
             Task {
                 if let data = try? await new?.loadTransferable(type: Data.self) {
-                    await MainActor.run { editor.load(data) }
+                    await MainActor.run { editor.load(data); item = nil }
+                }
+            }
+        }
+        .onChange(of: layerItem) { new in
+            Task {
+                if let data = try? await new?.loadTransferable(type: Data.self) {
+                    await MainActor.run { editor.addPhotoLayer(data); layerItem = nil }
+                }
+            }
+        }
+        .onChange(of: collageItems) { new in
+            if new.count < 2 { return }
+            Task {
+                var files: [Data] = []
+                for i in new {
+                    if let data = try? await i.loadTransferable(type: Data.self) { files.append(data) }
+                }
+                let loaded = files
+                await MainActor.run {
+                    let photos = loaded.compactMap { editor.decode($0, side: 1200) }
+                    if photos.count >= 2 {
+                        if editor.state.base == nil { editor.load(loaded[0]) }
+                        editor.replace(base: Template.collage(photos), layers: [])
+                    }
+                    collageItems = []
                 }
             }
         }
@@ -101,8 +146,11 @@ struct ContentView: View {
 
     private var mode: CanvasMode {
         switch tab {
-        case .erase, .brush: return .brush
+        case .erase, .brush, .select: return .brush
         case .adjust, .face: return .swipe
+        case .layers, .add:
+            if editor.layer == nil { return .view }
+            return layerEraser && tab == .layers ? .brush : .layer
         default: return .view
         }
     }
@@ -110,35 +158,65 @@ struct ContentView: View {
     @ViewBuilder private var canvas: some View {
         if let image = editor.comparing ? editor.state.pristine : editor.output {
             Canvas(image: image, mode: mode, masks: editor.maskStrokes,
-                   began: began, moved: moved, ended: ended)
+                   overlay: editor.overlay,
+                   outline: (tab == .layers || tab == .add) ? (editor.layer?.corners ?? []) : [],
+                   preview: editor.preview,
+                   began: began, moved: moved, ended: ended, pinched: pinched)
         } else {
-            Text("点左上角“打开”选择照片")
-                .foregroundColor(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 20) {
+                Text("点左上角“打开”选择照片").foregroundColor(.secondary)
+                PhotosPicker("或者多选照片做拼图", selection: $collageItems, maxSelectionCount: 9, matching: .images)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
+    // MARK: 手势
+
     private func began(_ p: CGPoint, _ zoom: Double) {
-        let radius = brushSize / zoom
-        if tab == .erase {
-            erasing = true
+        if zoom < 0 { editor.checkpoint(); return }     // 双指缩放旋转图层
+        radius = brushSize / zoom
+        switch tab {
+        case .erase:
+            stroking = true
             editor.maskStrokes.append(MaskStroke(points: [p], radius: radius))
-        } else if tab == .brush {
+        case .brush:
             editor.beginStroke(brush, at: p, radius: radius, strength: strength, color: color)
-        } else {
+        case .select:
+            stroking = true
+            points = [p]
+        case .layers, .add:
+            if layerEraser && tab == .layers {
+                editor.beginLayerErase(at: p, radius: radius)
+            } else {
+                editor.checkpoint()
+                dragStart = p
+                layerStart = editor.layer?.center ?? .zero
+            }
+        default:
             editor.checkpoint()
             swipeStart = editor.state[keyPath: parameters[selected].key]
         }
     }
 
     private func moved(_ p: CGPoint, _ zoom: Double, _ distance: CGFloat) {
-        if tab == .erase {
-            if erasing, !editor.maskStrokes.isEmpty {
+        switch tab {
+        case .erase:
+            if stroking, !editor.maskStrokes.isEmpty {
                 editor.maskStrokes[editor.maskStrokes.count - 1].points.append(p)
             }
-        } else if tab == .brush {
+        case .brush:
             editor.moveStroke(to: p, radius: brushSize / zoom, strength: strength)
-        } else {
+        case .select:
+            points.append(p)
+            editor.preview = shape(points)
+        case .layers, .add:
+            if layerEraser && tab == .layers {
+                editor.moveLayerErase(to: p, radius: brushSize / zoom)
+            } else {
+                editor.update { $0.center = CGPoint(x: layerStart.x + p.x - dragStart.x, y: layerStart.y + p.y - dragStart.y) }
+            }
+        default:
             // 左右滑动微调：滑满约 400 点走完整个范围
             let item = parameters[selected]
             let span = item.range.upperBound - item.range.lowerBound
@@ -148,119 +226,37 @@ struct ContentView: View {
     }
 
     private func ended() {
-        erasing = false
+        if tab == .select && stroking {
+            editor.finishSelection(tool, points: points, radius: radius, tolerance: tolerance, mode: combine)
+        }
+        stroking = false
+        points = []
         editor.endStroke()
     }
 
-    private var parameters: [Parameter] { tab == .face ? faceAdjustments : adjustments }
-
-    @ViewBuilder private var panel: some View {
-        switch tab {
-        case .erase:
-            VStack(spacing: 12) {
-                Text("用手指涂住要消除的东西，双指可放大").font(.caption).foregroundColor(.secondary)
-                HStack { Text("笔刷"); Slider(value: $brushSize, in: 6...70) }
-                HStack(spacing: 30) {
-                    Button("清除涂抹") { editor.maskStrokes = [] }
-                    Button("开始 AI 消除") { editor.erase() }.buttonStyle(.borderedProminent)
-                }.disabled(editor.maskStrokes.isEmpty)
-            }
-        case .brush:
-            VStack(spacing: 12) {
-                chips(Brush.allCases.map { $0.rawValue }, current: Brush.allCases.firstIndex(of: brush)!) {
-                    brush = Brush.allCases[$0]
-                }
-                HStack { Text("笔刷"); Slider(value: $brushSize, in: 6...90) }
-                HStack { Text("力度"); Slider(value: $strength, in: 0.1...1) }
-                if brush == .paint { ColorPicker("画笔颜色", selection: $color) }
-            }
-        case .adjust: parameterPanel
-        case .face:
-            VStack {
-                parameterPanel
-                if editor.faceCount == 0 {
-                    Text("没有识别到人脸，可以用“修饰”里的液化手动调整").font(.caption).foregroundColor(.orange)
-                }
-            }
-        case .effects: effectsPanel
-        case .crop:
-            VStack(spacing: 18) {
-                HStack(spacing: 30) {
-                    Button("旋转90°") { editor.transform(rotate: true) }
-                    Button("镜像") { editor.transform(mirror: true) }
-                }
-                chips(["1:1", "4:3", "3:4", "16:9", "9:16"], current: -1) {
-                    editor.transform(aspect: [1, 4.0 / 3, 0.75, 16.0 / 9, 9.0 / 16][$0])
-                }
-                Text("居中裁剪，裁错了点“撤销”").font(.caption).foregroundColor(.secondary)
-            }
-        case .text:
-            VStack {
-                TextField("输入文字", text: $editor.state.text).textFieldStyle(.roundedBorder)
-                ColorPicker("文字颜色", selection: $editor.state.textColor)
-                slider("大小", \.textSize, 0.03...0.2)
-                slider("位置", \.textY, 0...0.95)
-            }
+    private func pinched(_ scale: CGFloat, _ angle: CGFloat) {
+        editor.update {
+            $0.scale = min(max($0.scale * scale, 0.05), 20)
+            $0.rotation += angle
         }
     }
 
-    private var parameterPanel: some View {
-        VStack(spacing: 12) {
-            chips(parameters.map { $0.name }, current: selected) { selected = $0 }
-            let item = parameters[min(selected, parameters.count - 1)]
-            slider(item.name, item.key, item.range)
-            Text("也可以直接在图片上左右滑动微调").font(.caption).foregroundColor(.secondary)
-        }
-    }
-
-    private func chips(_ names: [String], current: Int, pick: @escaping (Int) -> Void) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(names.indices, id: \.self) { i in
-                    Button(names[i]) { pick(i) }
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(current == i ? Color.yellow.opacity(0.3) : Color.white.opacity(0.1))
-                        .cornerRadius(8)
-                        .foregroundColor(.white)
-                }
+    // 选区画到一半时的虚线轮廓
+    private func shape(_ points: [CGPoint]) -> [CGPoint] {
+        guard let a = points.first, let b = points.last else { return [] }
+        switch tool {
+        case .rect:
+            return [a, CGPoint(x: b.x, y: a.y), b, CGPoint(x: a.x, y: b.y)]
+        case .ellipse:
+            let box = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+            return (0..<48).map {
+                let t = CGFloat($0) / 48 * 2 * .pi
+                return CGPoint(x: box.midX + cos(t) * box.width / 2, y: box.midY + sin(t) * box.height / 2)
             }
+        case .wand: return []
+        default: return points
         }
     }
 
-    private var effectsPanel: some View {
-        VStack {
-            TextField("搜索效果（共\(Editor.effects.count)个）", text: $search).textFieldStyle(.roundedBorder)
-            ScrollView(.horizontal) {
-                LazyHStack {
-                    Button("无效果") { editor.checkpoint(); editor.state.effect = nil }
-                    ForEach(Editor.effects.filter {
-                        search.isEmpty || Editor.title($0).localizedCaseInsensitiveContains(search) || $0.localizedCaseInsensitiveContains(search)
-                    }, id: \.self) { name in
-                        Button {
-                            editor.checkpoint(); editor.state.effect = name
-                        } label: {
-                            VStack {
-                                if let t = editor.thumbnail(name) {
-                                    Image(uiImage: t).resizable().scaledToFill()
-                                        .frame(width: 64, height: 64).clipped().cornerRadius(8)
-                                }
-                                Text(Editor.title(name)).font(.caption2).lineLimit(1).frame(width: 70)
-                            }
-                            .foregroundColor(editor.state.effect == name ? .yellow : .white)
-                        }
-                    }
-                }
-            }
-            slider("强度", \.intensity, 0...1)
-        }
-    }
-
-    private func slider(_ label: String, _ key: WritableKeyPath<EditState, Double>, _ range: ClosedRange<Double>) -> some View {
-        HStack {
-            Text(label).frame(width: 56, alignment: .leading)
-            Slider(value: Binding(get: { editor.state[keyPath: key] },
-                                  set: { editor.state[keyPath: key] = $0 }),
-                   in: range) { began in if began { editor.checkpoint() } }
-        }
-    }
+    var parameters: [Parameter] { tab == .face ? faceAdjustments : adjustments }
 }
