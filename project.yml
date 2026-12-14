@@ -2,7 +2,7 @@ name: JackPohto
 options:
   bundleIdPrefix: com.jack
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "17.0"
   developmentLanguage: zh-Hans
 targets:
   JackPohto:
@@ -10,12 +10,20 @@ targets:
     platform: iOS
     sources:
       - App.swift
+      - Engine.swift
+      - Inpaint.swift
+      - Face.swift
       - Editor.swift
+      - Canvas.swift
       - ContentView.swift
+      - Assets.xcassets
+      - path: Model/LaMa.mlpackage
     info:
       path: Info.plist
       properties:
         CFBundleDisplayName: Jack Pohto
+        CFBundleShortVersionString: "2.0"
+        CFBundleVersion: "2"
         CFBundleDevelopmentRegion: zh-Hans
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
@@ -25,3 +33,5 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.jack.pohto
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        COREML_CODEGEN_LANGUAGE: None

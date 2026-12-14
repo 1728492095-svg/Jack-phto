@@ -2,42 +2,91 @@ import SwiftUI
 import PhotosUI
 
 enum Tab: String, CaseIterable {
-    case effects = "效果", adjust = "调节", crop = "裁剪", brush = "画笔", text = "文字"
+    case erase = "AI消除", face = "面部", brush = "修饰", adjust = "调节"
+    case effects = "效果", crop = "裁剪", text = "文字"
 }
+
+struct Parameter {
+    let name: String
+    let key: WritableKeyPath<EditState, Double>
+    let range: ClosedRange<Double>
+}
+
+let adjustments = [
+    Parameter(name: "曝光", key: \.exposure, range: -2...2),
+    Parameter(name: "亮度", key: \.brightness, range: -0.5...0.5),
+    Parameter(name: "对比度", key: \.contrast, range: 0.5...1.8),
+    Parameter(name: "饱和度", key: \.saturation, range: 0...2),
+    Parameter(name: "色温", key: \.warmth, range: -1...1),
+    Parameter(name: "高光", key: \.highlights, range: 0.3...1),
+    Parameter(name: "阴影", key: \.shadows, range: -1...1),
+    Parameter(name: "锐化", key: \.sharpness, range: 0...2),
+    Parameter(name: "暗角", key: \.vignette, range: 0...2)
+]
+
+let faceAdjustments = [
+    Parameter(name: "瘦脸", key: \.face.slim, range: -1...1),
+    Parameter(name: "大眼", key: \.face.eyes, range: -1...1),
+    Parameter(name: "瘦鼻", key: \.face.nose, range: -1...1),
+    Parameter(name: "嘴型", key: \.face.mouth, range: -1...1),
+    Parameter(name: "磨皮", key: \.face.smooth, range: 0...1),
+    Parameter(name: "美白", key: \.face.white, range: 0...1)
+]
 
 struct ContentView: View {
     @StateObject private var editor = Editor()
     @State private var item: PhotosPickerItem?
-    @State private var tab = Tab.effects
-    @State private var brushColor = Color.red
-    @State private var brushWidth = 0.03
-    @State private var mosaic = false
-    @State private var drawing = false
+    @State private var tab = Tab.erase
+    @State private var brush = Brush.liquify
+    @State private var brushSize = 28.0          // 屏幕上的半径，放大图片后就更精细
+    @State private var strength = 0.6
+    @State private var color = Color.red
+    @State private var selected = 0
+    @State private var swipeStart = 0.0
+    @State private var erasing = false
     @State private var search = ""
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             HStack {
                 PhotosPicker("打开", selection: $item, matching: .images)
                 Spacer()
                 Text("Jack Pohto").font(.headline)
                 Spacer()
-                Button("保存") { editor.save() }.disabled(editor.output == nil)
-            }
+                Button("保存") { editor.save() }.disabled(editor.output == nil || editor.busy)
+            }.padding(.horizontal)
             canvas
             if editor.output != nil {
                 HStack {
                     Button("撤销") { editor.undo() }
                     Spacer()
-                    Button("还原") { editor.reset() }
+                    Text("按住对比")
+                        .foregroundColor(.accentColor)
+                        .onLongPressGesture(minimumDuration: 60, maximumDistance: 40,
+                                            perform: {}, onPressingChanged: { editor.comparing = $0 })
+                    Spacer()
+                    Button("全部还原") { editor.reset() }
+                }.padding(.horizontal)
+                panel.frame(height: 170).padding(.horizontal)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 24) {
+                        ForEach(Tab.allCases, id: \.self) { t in
+                            Button(t.rawValue) {
+                                tab = t
+                                selected = 0
+                                editor.maskStrokes = []
+                                if t == .face { editor.detectFaces() }
+                            }.foregroundColor(tab == t ? .yellow : .white)
+                        }
+                    }.padding(.horizontal)
                 }
-                panel.frame(height: 190)
-                Picker("", selection: $tab) {
-                    ForEach(Tab.allCases, id: \.self) { Text($0.rawValue) }
-                }.pickerStyle(.segmented)
             }
         }
-        .padding()
+        .padding(.vertical, 8)
+        .disabled(editor.busy)
+        .overlay {
+            if editor.busy { ProgressView("处理中…").padding(24).background(.thinMaterial).cornerRadius(12) }
+        }
         .onChange(of: item) { new in
             Task {
                 if let data = try? await new?.loadTransferable(type: Data.self) {
@@ -50,76 +99,100 @@ struct ContentView: View {
             set: { if !$0 { editor.message = nil } })) { Button("好") {} }
     }
 
-    private var canvas: some View {
-        GeometryReader { geo in
-            if let img = editor.output {
-                let k = min(geo.size.width / img.size.width, geo.size.height / img.size.height)
-                let w = img.size.width * k, h = img.size.height * k
-                Image(uiImage: img).resizable()
-                    .frame(width: w, height: h)
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 0)
-                        .onChanged { v in
-                            guard tab == .brush else { return }
-                            let p = CGPoint(x: v.location.x / w, y: v.location.y / h)
-                            if !drawing {
-                                drawing = true
-                                editor.checkpoint()
-                                editor.state.strokes.append(
-                                    Stroke(points: [p], color: brushColor, width: brushWidth, mosaic: mosaic))
-                            } else if !editor.state.strokes.isEmpty {
-                                editor.state.strokes[editor.state.strokes.count - 1].points.append(p)
-                            }
-                        }
-                        .onEnded { _ in drawing = false })
-                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
-            } else {
-                Text("点左上角“打开”选择照片")
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+    private var mode: CanvasMode {
+        switch tab {
+        case .erase, .brush: return .brush
+        case .adjust, .face: return .swipe
+        default: return .view
         }
     }
 
+    @ViewBuilder private var canvas: some View {
+        if let image = editor.comparing ? editor.state.pristine : editor.output {
+            Canvas(image: image, mode: mode, masks: editor.maskStrokes,
+                   began: began, moved: moved, ended: ended)
+        } else {
+            Text("点左上角“打开”选择照片")
+                .foregroundColor(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func began(_ p: CGPoint, _ zoom: Double) {
+        let radius = brushSize / zoom
+        if tab == .erase {
+            erasing = true
+            editor.maskStrokes.append(MaskStroke(points: [p], radius: radius))
+        } else if tab == .brush {
+            editor.beginStroke(brush, at: p, radius: radius, strength: strength, color: color)
+        } else {
+            editor.checkpoint()
+            swipeStart = editor.state[keyPath: parameters[selected].key]
+        }
+    }
+
+    private func moved(_ p: CGPoint, _ zoom: Double, _ distance: CGFloat) {
+        if tab == .erase {
+            if erasing, !editor.maskStrokes.isEmpty {
+                editor.maskStrokes[editor.maskStrokes.count - 1].points.append(p)
+            }
+        } else if tab == .brush {
+            editor.moveStroke(to: p, radius: brushSize / zoom, strength: strength)
+        } else {
+            // 左右滑动微调：滑满约 400 点走完整个范围
+            let item = parameters[selected]
+            let span = item.range.upperBound - item.range.lowerBound
+            let value = swipeStart + Double(distance) / 400 * span
+            editor.state[keyPath: item.key] = min(max(value, item.range.lowerBound), item.range.upperBound)
+        }
+    }
+
+    private func ended() {
+        erasing = false
+        editor.endStroke()
+    }
+
+    private var parameters: [Parameter] { tab == .face ? faceAdjustments : adjustments }
+
     @ViewBuilder private var panel: some View {
         switch tab {
-        case .effects: effectsPanel
-        case .adjust:
-            ScrollView {
-                slider("曝光", \.exposure, -2...2)
-                slider("亮度", \.brightness, -0.5...0.5)
-                slider("对比度", \.contrast, 0.5...1.8)
-                slider("饱和度", \.saturation, 0...2)
-                slider("色温", \.warmth, -1...1)
-                slider("高光", \.highlights, 0.3...1)
-                slider("阴影", \.shadows, -1...1)
-                slider("锐化", \.sharpness, 0...2)
-                slider("暗角", \.vignette, 0...2)
-            }
-        case .crop:
-            VStack(spacing: 16) {
-                HStack(spacing: 24) {
-                    Button("旋转90°") { geometry { $0.turns += 1 } }
-                    Button("镜像") {
-                        geometry {
-                            // 旋转了奇数次时，先补偿方向，保证是左右翻转
-                            if $0.turns % 2 == 1 { $0.turns += 2 }
-                            $0.mirrored.toggle()
-                        }
-                    }
-                }
-                HStack(spacing: 16) {
-                    ForEach([("原图", 0.0), ("1:1", 1.0), ("4:3", 4.0 / 3), ("3:4", 0.75), ("16:9", 16.0 / 9), ("9:16", 9.0 / 16)], id: \.0) { r in
-                        Button(r.0) { geometry { $0.aspect = r.1 } }
-                    }
-                }
-                Text("裁剪或旋转会清除画笔痕迹").font(.caption).foregroundColor(.secondary)
+        case .erase:
+            VStack(spacing: 12) {
+                Text("用手指涂住要消除的东西，双指可放大").font(.caption).foregroundColor(.secondary)
+                HStack { Text("笔刷"); Slider(value: $brushSize, in: 6...70) }
+                HStack(spacing: 30) {
+                    Button("清除涂抹") { editor.maskStrokes = [] }
+                    Button("开始 AI 消除") { editor.erase() }.buttonStyle(.borderedProminent)
+                }.disabled(editor.maskStrokes.isEmpty)
             }
         case .brush:
+            VStack(spacing: 12) {
+                chips(Brush.allCases.map { $0.rawValue }, current: Brush.allCases.firstIndex(of: brush)!) {
+                    brush = Brush.allCases[$0]
+                }
+                HStack { Text("笔刷"); Slider(value: $brushSize, in: 6...90) }
+                HStack { Text("力度"); Slider(value: $strength, in: 0.1...1) }
+                if brush == .paint { ColorPicker("画笔颜色", selection: $color) }
+            }
+        case .adjust: parameterPanel
+        case .face:
             VStack {
-                Toggle("马赛克", isOn: $mosaic)
-                ColorPicker("画笔颜色", selection: $brushColor)
-                HStack { Text("粗细"); Slider(value: $brushWidth, in: 0.005...0.12) }
+                parameterPanel
+                if editor.faceCount == 0 {
+                    Text("没有识别到人脸，可以用“修饰”里的液化手动调整").font(.caption).foregroundColor(.orange)
+                }
+            }
+        case .effects: effectsPanel
+        case .crop:
+            VStack(spacing: 18) {
+                HStack(spacing: 30) {
+                    Button("旋转90°") { editor.transform(rotate: true) }
+                    Button("镜像") { editor.transform(mirror: true) }
+                }
+                chips(["1:1", "4:3", "3:4", "16:9", "9:16"], current: -1) {
+                    editor.transform(aspect: [1, 4.0 / 3, 0.75, 16.0 / 9, 9.0 / 16][$0])
+                }
+                Text("居中裁剪，裁错了点“撤销”").font(.caption).foregroundColor(.secondary)
             }
         case .text:
             VStack {
@@ -127,6 +200,29 @@ struct ContentView: View {
                 ColorPicker("文字颜色", selection: $editor.state.textColor)
                 slider("大小", \.textSize, 0.03...0.2)
                 slider("位置", \.textY, 0...0.95)
+            }
+        }
+    }
+
+    private var parameterPanel: some View {
+        VStack(spacing: 12) {
+            chips(parameters.map { $0.name }, current: selected) { selected = $0 }
+            let item = parameters[min(selected, parameters.count - 1)]
+            slider(item.name, item.key, item.range)
+            Text("也可以直接在图片上左右滑动微调").font(.caption).foregroundColor(.secondary)
+        }
+    }
+
+    private func chips(_ names: [String], current: Int, pick: @escaping (Int) -> Void) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(names.indices, id: \.self) { i in
+                    Button(names[i]) { pick(i) }
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(current == i ? Color.yellow.opacity(0.3) : Color.white.opacity(0.1))
+                        .cornerRadius(8)
+                        .foregroundColor(.white)
+                }
             }
         }
     }
@@ -146,9 +242,9 @@ struct ContentView: View {
                             VStack {
                                 if let t = editor.thumbnail(name) {
                                     Image(uiImage: t).resizable().scaledToFill()
-                                        .frame(width: 72, height: 72).clipped().cornerRadius(8)
+                                        .frame(width: 64, height: 64).clipped().cornerRadius(8)
                                 }
-                                Text(Editor.title(name)).font(.caption2).lineLimit(1).frame(width: 76)
+                                Text(Editor.title(name)).font(.caption2).lineLimit(1).frame(width: 70)
                             }
                             .foregroundColor(editor.state.effect == name ? .yellow : .white)
                         }
@@ -166,13 +262,5 @@ struct ContentView: View {
                                   set: { editor.state[keyPath: key] = $0 }),
                    in: range) { began in if began { editor.checkpoint() } }
         }
-    }
-
-    private func geometry(_ change: (inout EditState) -> Void) {
-        editor.checkpoint()
-        var s = editor.state
-        change(&s)
-        s.strokes = []
-        editor.state = s
     }
 }
