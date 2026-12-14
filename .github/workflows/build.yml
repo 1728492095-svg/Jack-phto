@@ -2,6 +2,8 @@ name: Build IPA
 on:
   push:
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: macos-latest
@@ -42,3 +44,12 @@ jobs:
         with:
           name: JackPohto-ipa
           path: JackPohto.ipa
+      - name: Publish IPA to Releases
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v3.0-${{ github.run_number }}" JackPohto.ipa \
+            --target "${{ github.sha }}" --latest \
+            --title "Jack Pohto 3.0 (build ${{ github.run_number }})" \
+            --notes "未签名 IPA，需要 iOS 17 或更高版本，用 Sideloadly 或 AltStore 签名安装。AI 消除使用 LaMa 模型（Apache-2.0，https://github.com/advimman/lama）。"
